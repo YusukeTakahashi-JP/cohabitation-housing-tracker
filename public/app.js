@@ -530,6 +530,8 @@ function renderAgencies() {
   });
 
   list.sort((a, b) => {
+    // BCC未返信でフォーム再送もしていない店・未送信の店（inactive）は一番下
+    if (!!a.inactive !== !!b.inactive) return a.inactive ? 1 : -1;
     const ra = rankOrder[a.master_rank] || 9;
     const rb = rankOrder[b.master_rank] || 9;
     if (ra !== rb) return ra - rb;
@@ -538,10 +540,11 @@ function renderAgencies() {
 
   const el = document.getElementById('agency-list');
   el.innerHTML = list.map((a) => `
-    <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-3.5 flex flex-col justify-between gap-2.5">
+    <div class="${a.inactive ? 'bg-slate-50 opacity-70' : 'bg-white'} rounded-2xl border border-slate-200 shadow-sm p-3.5 flex flex-col justify-between gap-2.5">
       <div>
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="flex items-center gap-1.5">
+          <div class="flex flex-wrap items-center gap-1.5">
+            ${a.inactive ? `<span class="px-2 py-0.5 rounded-lg text-xs font-bold bg-slate-200 text-slate-600">💤 ${a.inactive_reason || '未返信・未再送'}</span>` : ''}
             <span class="px-2 py-0.5 rounded-lg text-xs font-extrabold rank-${a.master_rank}">
               ${a.master_rank === 'S' ? '🌟 Sランク（最優良）' : a.master_rank === 'A' ? '⭕ Aランク（優良）' : a.master_rank === 'B' ? '🔺 Bランク（様子見）' : a.master_rank === 'C' ? 'Cランク（微妙）' : a.master_rank === 'NG' ? '❌ NG（除外）' : '⏳ 返信待ち'}
             </span>
@@ -576,7 +579,7 @@ function renderAgencies() {
           <div>
             <label class="text-[10px] text-slate-500 block">② 来店強要なし</label>
             <select onchange="updateAgencyField('${a.id}', 'eval_no_visit_push', this.value)" class="mt-0.5 w-full border border-slate-300 rounded px-1.5 py-1 bg-white font-medium">
-              ${['⭕図面先行', '⭕メール対応快諾', '⚠️来店予約・LINE誘導テンプレ', '❌来店強要', '未確認'].map((v) => `<option value="${v}" ${a.eval_no_visit_push === v ? 'selected' : ''}>${v}</option>`).join('')}
+              ${['⭕図面先行', '⭕メール対応快諾', '⚠️来店予約・LINE誘導テンプレ', '⚠️電話打合せ要求', '❌来店強要', '未確認'].map((v) => `<option value="${v}" ${a.eval_no_visit_push === v ? 'selected' : ''}>${v}</option>`).join('')}
             </select>
           </div>
           <div>
