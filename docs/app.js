@@ -558,6 +558,7 @@ function renderAgencies() {
           </div>
         </div>
 
+        ${a.rank_reason ? `<div class="mt-2 px-2 py-1 rounded-lg bg-rose-50 border border-rose-200 text-[11px] text-rose-900">📉 ランク変更の理由: ${a.rank_reason}</div>` : ''}
         <div class="mt-2 flex flex-wrap items-baseline justify-between gap-2">
           <h3 class="text-sm font-extrabold text-slate-900">${a.company_name} <span class="text-xs font-semibold text-slate-600">${a.branch_name}</span></h3>
           <div class="text-xs text-slate-600">担当: <input type="text" value="${a.agent_name || ''}" onblur="updateAgencyField('${a.id}', 'agent_name', this.value)" class="border-b border-slate-300 px-1 font-bold text-slate-900 w-32 focus:outline-none focus:border-blue-600" /></div>
