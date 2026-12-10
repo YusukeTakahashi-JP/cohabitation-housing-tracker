@@ -11,6 +11,7 @@ mkdir -p "$APP_DIR/docs/data" "$APP_DIR/docs/images" "$APP_DIR/docs/pdfs"
 
 cp "$APP_DIR/public/index.html" "$APP_DIR/docs/index.html"
 cp "$APP_DIR/public/app.js" "$APP_DIR/docs/app.js"
+cp "$APP_DIR/public/rules.js" "$APP_DIR/docs/rules.js"
 cp "$PKB_ROOT/04_resources/housing_data/housing_db.json" "$APP_DIR/docs/data/housing_db.json"
 cp "$PKB_ROOT/06_storage/housing/images/"* "$APP_DIR/docs/images/" 2>/dev/null || true
 cp "$PKB_ROOT/06_storage/housing/maisoku/"* "$APP_DIR/docs/pdfs/" 2>/dev/null || true
