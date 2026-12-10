@@ -9,6 +9,8 @@
   <meta name="apple-mobile-web-app-title" content="同棲物件ボード" />
   <title>同棲物件・不動産会社評価ダッシュボード (Cohabitation Housing Tracker)</title>
   <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", sans-serif; }
     .tab-active { border-bottom: 3px solid #2563eb; color: #1d4ed8; font-weight: 800; background: #eff6ff; }
@@ -82,19 +84,11 @@
 
         <!-- Compact Filter & Sort -->
         <div class="flex items-center justify-end gap-1.5 shrink-0 sm:border-l border-slate-200 sm:pl-2 text-[11px]">
-          <select id="prop-filter-select" onchange="setPropFilter(this.value)" class="border border-slate-300 rounded-md px-2 py-1 bg-slate-50 font-bold text-slate-700">
-            <option value="ALL">表示: すべて (7件)</option>
-            <option value="PASS">⭕ 必須条件クリア</option>
-            <option value="PDF">🖼️ マイソク有</option>
-            <option value="RELAXED">⚠️ 緩和・要確認</option>
-            <option value="FAIL">❌ 条件NG</option>
-          </select>
-          <select id="prop-sort" onchange="renderProperties()" class="border border-slate-300 rounded-md px-2 py-1 bg-slate-50 font-medium text-slate-700">
-            <option value="score_desc">順: AIスコア</option>
-            <option value="rent_asc">順: 家賃が安い</option>
-            <option value="initial_asc">順: 初期費用が安い</option>
-            <option value="area_desc">順: 面積が広い</option>
-          </select>
+          <select id="prop-filter-select" onchange="setPropFilter(this.value)" class="border border-slate-300 rounded-md px-2 py-1 bg-slate-50 font-bold text-slate-700 max-w-[11rem]"></select>
+          <span class="text-slate-500 whitespace-nowrap">並び:</span>
+          <select id="prop-sort" onchange="setPropSort(1, this.value)" class="border border-slate-300 rounded-md px-1.5 py-1 bg-slate-50 font-medium text-slate-700" aria-label="第1の並び替え"></select>
+          <span class="text-slate-400">→</span>
+          <select id="prop-sort2" onchange="setPropSort(2, this.value)" class="border border-slate-300 rounded-md px-1.5 py-1 bg-slate-50 font-medium text-slate-700" aria-label="第2の並び替え"></select>
         </div>
       </div>
 
@@ -155,6 +149,7 @@
     </div>
   </div>
 
+  <script src="./rules.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>
