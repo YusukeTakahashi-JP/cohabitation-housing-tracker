@@ -1,9 +1,14 @@
 let DB = { agencies: [], properties: [], proposals: [], email_logs: [], meta: {} };
 let currentTab = 'properties';
-let currentPropFilter = 'ALL';
+const VIEW_PREFS = (() => { try { return JSON.parse(localStorage.getItem('housing_view_prefs') || '{}'); } catch (e) { return {}; } })();
+let currentPropFilter = VIEW_PREFS.filter || 'CANDIDATE'; // 初期表示は候補外（必須条件NG・見送り済み）を外す
+let propSort1 = VIEW_PREFS.sort1 || 'new';
+let propSort2 = VIEW_PREFS.sort2 || 'score';
+let J = {}; // 物件ID → rules.js の判定結果（条件判定・AIスコア）
+let propMap = null; // Leaflet の地図インスタンス
 let currentAgencyFilter = 'ALL';
 let selectedPropertyId = null;
-let selectedImageMode = 'maisoku'; // 'maisoku' or 'estimate'
+let selectedImageMode = 'maisoku'; // 'maisoku' | 'estimate' | 'map'
 let selectedRightSubTab = 'ai'; // 'ai' | 'rules' | 'cost' | 'contract'
 let selectedViewingPropId = null;
 
@@ -96,7 +101,20 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') closeImageModal();
 });
 
+function saveViewPrefs() {
+  try { localStorage.setItem('housing_view_prefs', JSON.stringify({ filter: currentPropFilter, sort1: propSort1, sort2: propSort2 })); } catch (e) {}
+}
+
+function computeJudgments() {
+  J = {};
+  DB.properties.forEach((p) => {
+    J[p.id] = window.HousingRules.judge(p, DB.proposals);
+    J[p.id].added = window.HousingRules.addedDate(p, DB.proposals);
+  });
+}
+
 function renderAll() {
+  computeJudgments();
   document.getElementById('badge-prop-count').textContent = DB.properties.length;
   document.getElementById('badge-agency-count').textContent = DB.agencies.length;
   document.getElementById('badge-proposal-count').textContent = DB.proposals.length;
@@ -110,7 +128,7 @@ function renderAll() {
 function renderKpiRow() {
   const kpiEl = document.getElementById('kpi-row');
   if (!kpiEl) return;
-  const passCount = DB.properties.filter((p) => p.rule_check_status === 'PASS').length;
+  const passCount = DB.properties.filter((p) => J[p.id] && J[p.id].status === 'PASS').length;
   const pdfCount = DB.proposals.filter((pr) => pr.maisoku_pdf).length;
   const wave1Count = DB.agencies.filter((a) => a.wave.includes('第1弾')).length;
   const sRankAgencies = DB.agencies.filter((a) => a.master_rank === 'S' || a.master_rank === 'A').length;
@@ -146,13 +164,58 @@ function renderKpiRow() {
 
 function setPropFilter(f) {
   currentPropFilter = f;
+  saveViewPrefs();
   renderProperties();
 }
 
-function selectProperty(id) {
-  selectedPropertyId = id;
-  selectedImageMode = 'maisoku';
+function setPropSort(which, v) {
+  if (which === 1) propSort1 = v; else propSort2 = v;
+  saveViewPrefs();
   renderProperties();
+}
+
+function selectProperty(id, keepMode) {
+  selectedPropertyId = id;
+  if (!keepMode) selectedImageMode = selectedImageMode === 'map' ? 'map' : 'maisoku';
+  renderProperties();
+}
+
+const SORT_KEYS = {
+  new: { label: '新着', cmp: (a, b) => (J[b.id].added || '').localeCompare(J[a.id].added || '') },
+  score: { label: 'AIスコア', cmp: (a, b) => J[b.id].score - J[a.id].score },
+  rent: { label: '家賃が安い', cmp: (a, b) => a.total_monthly_yen - b.total_monthly_yen },
+  initial: { label: '初期費用が安い', cmp: (a, b) => (getMinInitialCost(a.id) || 9999999) - (getMinInitialCost(b.id) || 9999999) },
+  area: { label: '面積が広い', cmp: (a, b) => b.area_sqm - a.area_sqm },
+  commute: { label: '豊洲に近い', cmp: (a, b) => a.commute_toyosu_min - b.commute_toyosu_min },
+  walk: { label: '駅に近い', cmp: (a, b) => a.walk_minutes - b.walk_minutes },
+};
+
+const PROP_FILTERS = [
+  ['CANDIDATE', '候補のみ（候補外を除く）', (p) => !J[p.id].out],
+  ['ALL', 'すべて', () => true],
+  ['PASS', '⭕ 必須条件クリア', (p) => J[p.id].status === 'PASS' && !J[p.id].out],
+  ['RELAXED', '⚠️ 緩和・要確認', (p) => J[p.id].status === 'RELAXED' && !J[p.id].out],
+  ['OUT', '❌ 候補外（条件NG・見送り）', (p) => J[p.id].out],
+  ['PDF', '🖼️ マイソク有', (p) => getProposalsForProperty(p.id).some((pr) => pr.maisoku_pdf)],
+];
+
+function renderPropControls() {
+  const fSel = document.getElementById('prop-filter-select');
+  if (fSel) {
+    fSel.innerHTML = PROP_FILTERS.map(([v, label, fn]) => `<option value="${v}" ${v === currentPropFilter ? 'selected' : ''}>${label} (${DB.properties.filter(fn).length}件)</option>`).join('');
+  }
+  const opts = (cur, withNone) => (withNone ? [`<option value="none" ${cur === 'none' ? 'selected' : ''}>なし</option>`] : [])
+    .concat(Object.entries(SORT_KEYS).map(([k, v]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${v.label}</option>`)).join('');
+  const s1 = document.getElementById('prop-sort');
+  const s2 = document.getElementById('prop-sort2');
+  if (s1) s1.innerHTML = opts(propSort1, false);
+  if (s2) s2.innerHTML = opts(propSort2, true);
+}
+
+function fmtAdded(d) {
+  if (!d) return '';
+  const m = d.match(/^\d{4}-(\d{2})-(\d{2})/);
+  return m ? `${Number(m[1])}/${Number(m[2])}` : d;
 }
 
 function setImageMode(mode) {
@@ -166,29 +229,27 @@ function setRightSubTab(sub) {
 }
 
 function renderProperties() {
-  const sortMode = document.getElementById('prop-sort')?.value || 'score_desc';
-  let list = [...DB.properties].filter((p) => {
-    if (currentPropFilter === 'PASS') return p.rule_check_status === 'PASS';
-    if (currentPropFilter === 'RELAXED') return p.rule_check_status === 'RELAXED';
-    if (currentPropFilter === 'FAIL') return p.rule_check_status === 'FAIL';
-    if (currentPropFilter === 'PDF') return getProposalsForProperty(p.id).some((pr) => pr.maisoku_pdf);
-    return true;
-  });
+  if (!PROP_FILTERS.some(([v]) => v === currentPropFilter)) currentPropFilter = 'CANDIDATE';
+  renderPropControls();
+  const filterFn = (PROP_FILTERS.find(([v]) => v === currentPropFilter) || PROP_FILTERS[0])[2];
+  let list = DB.properties.filter(filterFn);
 
+  // 複数条件の並び替え: 第1キー → 第2キー → AIスコア → 物件名
+  const keys = [propSort1, propSort2, 'score'].filter((k, i, arr) => SORT_KEYS[k] && arr.indexOf(k) === i);
   list.sort((a, b) => {
-    if (sortMode === 'rent_asc') return a.total_monthly_yen - b.total_monthly_yen;
-    if (sortMode === 'initial_asc') {
-      const ca = getMinInitialCost(a.id) || 9999999;
-      const cb = getMinInitialCost(b.id) || 9999999;
-      return ca - cb;
+    for (const k of keys) {
+      const r = SORT_KEYS[k].cmp(a, b);
+      if (r) return r;
     }
-    if (sortMode === 'area_desc') return b.area_sqm - a.area_sqm;
-    return b.ai_score - a.ai_score;
+    return String(a.building_name).localeCompare(String(b.building_name), 'ja');
   });
+  window.__visibleProps = list;
 
   if (list.length > 0 && !list.some((p) => p.id === selectedPropertyId)) {
     selectedPropertyId = list[0].id;
   }
+  if (list.length === 0) selectedPropertyId = null;
+  const newest = DB.properties.reduce((m, p) => ((J[p.id].added || '') > m ? J[p.id].added : m), '');
 
   // Render Single-Row Compact Property Pills
   const strip = document.getElementById('property-strip');
@@ -196,16 +257,19 @@ function renderProperties() {
     const isSel = p.id === selectedPropertyId;
     const prs = getProposalsForProperty(p.id);
     const hasPdf = prs.some((pr) => pr.maisoku_pdf);
-    const dot = p.rule_check_status === 'PASS' ? '⭕' : p.rule_check_status === 'RELAXED' ? '⚠️' : '❌';
+    const j = J[p.id];
+    const dot = j.out ? '❌' : j.status === 'PASS' ? '⭕' : '⚠️';
+    const isNew = j.added && j.added === newest;
 
     return `
       <button onclick="selectProperty('${p.id}')" class="shrink-0 rounded-lg px-2.5 py-1.5 transition border text-left flex items-center gap-2 ${isSel ? 'border-blue-600 bg-blue-600 text-white shadow-sm' : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-800'}">
         <span class="text-xs font-extrabold">${dot} ${p.building_name}</span>
-        <span class="text-[11px] ${isSel ? 'text-blue-100' : 'text-slate-500'}">${man(p.total_monthly_yen)} / ${p.area_sqm}㎡</span>
+        <span class="text-[11px] ${isSel ? 'text-blue-100' : 'text-slate-500'}">${man(p.total_monthly_yen)} / ${p.area_sqm}㎡ / AI ${j.score}</span>
+        ${j.added ? `<span class="px-1.5 py-0.2 rounded text-[10px] font-bold ${isNew ? (isSel ? 'bg-white text-rose-600' : 'bg-rose-100 text-rose-700') : (isSel ? 'text-blue-100' : 'text-slate-400')}">${isNew ? 'NEW ' : ''}${fmtAdded(j.added)}</span>` : ''}
         ${hasPdf ? `<span class="px-1.5 py-0.2 rounded text-[10px] font-bold ${isSel ? 'bg-white text-blue-700' : 'bg-blue-100 text-blue-800'}">マイソク</span>` : ''}
       </button>
     `;
-  }).join('');
+  }).join('') || '<span class="text-xs text-slate-400 px-1">この絞り込みに当てはまる物件はありません</span>';
 
   renderPropertyWorkspace();
 }
@@ -214,9 +278,11 @@ function renderPropertyWorkspace() {
   const p = DB.properties.find((x) => x.id === selectedPropertyId);
   const el = document.getElementById('property-workspace');
   if (!p) {
-    el.innerHTML = '<div class="p-8 text-center text-slate-400">上のバーから物件を選択してください</div>';
+    if (propMap) { propMap.remove(); propMap = null; }
+    el.innerHTML = '<div class="p-8 text-center text-slate-400">上のバーから物件を選択してください（絞り込みを「すべて」にすると候補外も表示されます）</div>';
     return;
   }
+  const j = J[p.id];
 
   const prs = getProposalsForProperty(p.id);
   const mainPr = prs[0] || null;
@@ -239,19 +305,22 @@ function renderPropertyWorkspace() {
       <span class="font-extrabold">${ok === 'warn' ? '⚠️' : ok ? '⭕' : '❌'} ${val}</span>
     </div>
   `;
-  // 築年数: 25年以内=⭕ / 26〜30年=⚠️緩和 / 30年超はリフォーム済みなら⚠️例外、それ以外❌（03.13 2.1）
-  const ageCheck = p.age_years <= 25 ? true : (p.age_years <= 30 || p.renovated) ? 'warn' : false;
-  const ageLabel = '築' + p.age_years + '年' + (p.age_years > 30 && p.renovated ? '(リフォーム済)' : '');
+  const infoPill = (label, val) => `
+    <div class="px-2.5 py-1.5 rounded-lg border bg-slate-50 border-slate-200 text-slate-700 flex items-center justify-between text-xs">
+      <span class="text-slate-500 text-[11px]">${label}</span>
+      <span class="font-extrabold">ー ${val}</span>
+    </div>
+  `;
 
   // Build Right Sub-Tab Content
   let rightTabHtml = '';
   if (selectedRightSubTab === 'ai') {
     rightTabHtml = `
       <div class="space-y-2.5">
-        ${p.fail_reasons && p.fail_reasons.length > 0 ? `
-          <div class="p-2.5 rounded-xl bg-rose-50 border border-rose-300 text-xs text-rose-900 space-y-1">
-            <div class="font-extrabold">🚨 必須条件・緩和条件の判定理由:</div>
-            ${p.fail_reasons.map((r) => `<div>・${r}</div>`).join('')}
+        ${j.reasons.length > 0 || j.out ? `
+          <div class="p-2.5 rounded-xl ${j.status === 'FAIL' ? 'bg-rose-50 border-rose-300 text-rose-900' : 'bg-amber-50 border-amber-300 text-amber-950'} border text-xs space-y-1">
+            <div class="font-extrabold">${j.status === 'FAIL' ? '🚨 必須条件NGの理由（候補外）' : '⚠️ 緩和・要確認の項目'}${j.out && j.status !== 'FAIL' ? `（候補外: ${j.outReason}）` : ''}:</div>
+            ${j.reasons.map((r) => `<div>・${r}</div>`).join('')}
           </div>
         ` : ''}
 
@@ -278,16 +347,21 @@ function renderPropertyWorkspace() {
           <span class="font-extrabold text-slate-900 ml-1">${p.layout_detail}</span>
         </div>
 
-        <div class="grid grid-cols-3 gap-1.5">
-          ${checkPill('家賃≦17万', p.total_monthly_yen <= 170000, man(p.total_monthly_yen) + '円')}
-          ${checkPill('面積≧50㎡', p.area_sqm >= 50, p.area_sqm + '㎡')}
-          ${checkPill('RC/SRC造', p.structure.includes('RC'), p.structure)}
-          ${checkPill('築25年以内', ageCheck, ageLabel)}
-          ${checkPill('徒歩≦15分', p.walk_minutes <= 15, '歩' + p.walk_minutes + '分')}
-          ${checkPill('豊洲≦60分', p.commute_toyosu_min <= 60, '約' + p.commute_toyosu_min + '分')}
-          ${checkPill('2階以上', !p.floor_info.startsWith('1階'), p.floor_info)}
-          ${checkPill('北向き不可', !p.direction.includes('北'), p.direction + '向')}
-          ${checkPill('都市ガス', p.gas_type === '都市ガス' || p.gas_type === 'オール電化', p.gas_type)}
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+          ${j.checks.map((c) => c.ok === 'info' ? infoPill(c.label, c.val) : checkPill(c.label, c.ok, c.val)).join('')}
+        </div>
+
+        <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+          <div class="text-xs font-extrabold text-slate-700">🤖 AIスコア ${j.score}点の内訳（条件シート03.13から自動計算）:</div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-0.5 text-[11px]">
+            ${j.breakdown.map((b) => `
+              <div class="flex items-center justify-between border-b border-slate-200/70 py-0.5">
+                <span class="text-slate-600">${b.label} <span class="text-slate-400">${b.note}</span></span>
+                <span class="font-bold text-slate-900">${(Math.round(b.pts * 10) / 10)}/${b.max}</span>
+              </div>`).join('')}
+          </div>
+          ${j.status === 'FAIL' ? '<div class="text-[10px] text-rose-700">必須条件NGのため合計は30点が上限</div>' : ''}
+          ${j.notes.filter((n) => n.ok === 'info').map((n) => `<div class="text-[10px] text-slate-500">※${n.reason}</div>`).join('')}
         </div>
 
         <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
@@ -378,11 +452,12 @@ function renderPropertyWorkspace() {
     <!-- Top Compact Property Title Bar -->
     <div class="px-3 sm:px-4 py-2.5 lg:py-2 bg-slate-900 text-white shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
       <div class="flex flex-wrap items-center gap-1.5 sm:gap-2.5 min-w-0">
-        <span class="px-2 py-0.5 rounded text-[11px] font-extrabold shrink-0 ${p.rule_check_status === 'PASS' ? 'bg-emerald-500 text-white' : p.rule_check_status === 'RELAXED' ? 'bg-amber-400 text-slate-950' : 'bg-rose-600 text-white'}">
-          ${p.rule_check_status === 'PASS' ? '⭕ 必須条件クリア' : p.rule_check_status === 'RELAXED' ? '⚠️ 緩和条件枠' : '❌ 条件NG'}
+        <span class="px-2 py-0.5 rounded text-[11px] font-extrabold shrink-0 ${j.status === 'PASS' ? 'bg-emerald-500 text-white' : j.status === 'RELAXED' ? 'bg-amber-400 text-slate-950' : 'bg-rose-600 text-white'}">
+          ${j.status === 'PASS' ? '⭕ 必須条件クリア' : j.status === 'RELAXED' ? '⚠️ 緩和・要確認' : '❌ 条件NG'}
         </span>
+        ${j.out && j.status !== 'FAIL' ? `<span class="px-2 py-0.5 rounded text-[11px] font-extrabold shrink-0 bg-slate-600 text-white">候補外: ${j.outReason}</span>` : ''}
         <h2 class="text-sm sm:text-base font-extrabold">${p.building_name} <span class="text-blue-300">${p.room_number}</span></h2>
-        <span class="text-[11px] sm:text-xs text-slate-300 block sm:inline w-full sm:w-auto">📍 ${p.station_info}（豊洲へ約${p.commute_toyosu_min}分）</span>
+        <span class="text-[11px] sm:text-xs text-slate-300 block sm:inline w-full sm:w-auto">📍 ${p.station_info}（豊洲へ約${p.commute_toyosu_min}分${j.pos ? ` ／ 豊洲から${j.pos.dir}へ約${Math.round(j.pos.km)}km` : ''}）</span>
       </div>
 
       <!-- Inline Evaluation & External Links -->
@@ -414,13 +489,31 @@ function renderPropertyWorkspace() {
             <button onclick="setImageMode('estimate')" class="px-2.5 sm:px-3 py-1.5 lg:py-1 rounded-lg text-xs font-extrabold transition ${selectedImageMode === 'estimate' ? 'bg-blue-600 text-white shadow-sm' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}">
               ${labelBtn2}
             </button>
+            <button onclick="setImageMode('map')" class="px-2.5 sm:px-3 py-1.5 lg:py-1 rounded-lg text-xs font-extrabold transition ${selectedImageMode === 'map' ? 'bg-blue-600 text-white shadow-sm' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}">
+              🗺️ 3. 地図
+            </button>
           </div>
+          ${selectedImageMode === 'map' ? `
+          <div class="flex items-center gap-1.5">
+            <button onclick="fitPropMap('all')" class="px-2.5 py-1.5 lg:py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition">全体</button>
+            <button onclick="fitPropMap('sel')" class="px-2.5 py-1.5 lg:py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold transition">この物件</button>
+          </div>` : `
           <button onclick="openImageModal('${currentImgUrl}')" class="px-2.5 py-1.5 lg:py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold transition">
             🔍 拡大
-          </button>
+          </button>`}
         </div>
 
-        <!-- Auto-Fit Image Box -->
+        <!-- Auto-Fit Image Box / Map -->
+        ${selectedImageMode === 'map' ? `
+        <div class="lg:flex-1 lg:min-h-0 bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
+          <div id="prop-map" class="w-full h-[58vh] h-[58dvh] lg:h-auto lg:flex-1 lg:min-h-0 z-0"></div>
+          <div class="px-2.5 py-1 text-[10px] text-slate-500 border-t border-slate-100 flex flex-wrap gap-x-3 gap-y-0.5">
+            <span><span style="color:#059669">●</span> 必須条件クリア</span><span><span style="color:#d97706">●</span> 緩和・要確認</span><span><span style="color:#94a3b8">●</span> 候補外</span><span>★ 豊洲（職場）</span>
+            <span>位置は最寄り駅のおおよその場所。表示中の絞り込みの物件だけ出ます</span>
+            ${typeof p.lat !== 'number' ? '<span class="text-rose-600 font-bold">この物件は位置が未登録です</span>' : ''}
+          </div>
+        </div>
+        ` : `
         <div class="lg:flex-1 lg:min-h-0 bg-white rounded-xl border border-slate-200 shadow-sm p-1.5 sm:p-2 flex items-center justify-center overflow-hidden">
           ${currentImgUrl ? `
             <img
@@ -434,6 +527,7 @@ function renderPropertyWorkspace() {
             <div class="text-slate-400 text-xs py-12">画像がありません</div>
           `}
         </div>
+        `}
       </div>
 
       <!-- RIGHT (5 COLS on lg, full width below image on mobile): COMPACT KPI HEADER + 4 SUB-TABS -->
@@ -455,7 +549,7 @@ function renderPropertyWorkspace() {
           <div>
             <div class="text-[10px] text-slate-400">間取り・面積・AI評価</div>
             <div class="text-sm sm:text-base font-extrabold text-amber-400">${p.floor_plan} (${p.area_sqm}㎡)</div>
-            <div class="text-[10px] text-slate-300">${p.structure} / 築${p.age_years}年 / AI ${p.ai_score}点</div>
+            <div class="text-[10px] text-slate-300">${p.structure} / 築${p.age_years}年 / AI ${j.score}点</div>
           </div>
         </div>
 
@@ -482,6 +576,60 @@ function renderPropertyWorkspace() {
       </div>
     </div>
   `;
+
+  if (propMap) { propMap.remove(); propMap = null; }
+  if (selectedImageMode === 'map') initPropMap(p);
+}
+
+// ===== 地図（Leaflet ＋ 国土地理院の淡色地図） =====
+function initPropMap(sel) {
+  const box = document.getElementById('prop-map');
+  if (!box) return;
+  if (!window.L) {
+    box.innerHTML = '<div class="p-6 text-xs text-slate-500">地図を読み込めませんでした（通信状況を確認して「🔄 更新」を押してください）</div>';
+    return;
+  }
+  propMap = L.map(box, { zoomControl: true, attributionControl: true });
+  L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png', {
+    maxZoom: 18,
+    attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank">国土地理院</a>',
+  }).addTo(propMap);
+
+  const T = window.HousingRules.TOYOSU;
+  L.marker([T.lat, T.lng], {
+    icon: L.divIcon({ className: '', html: '<div style="font-size:20px;line-height:20px;color:#1d4ed8;text-shadow:0 0 3px #fff">★</div>', iconSize: [20, 20], iconAnchor: [10, 10] }),
+    zIndexOffset: 1000,
+  }).addTo(propMap).bindTooltip('豊洲（職場）', { direction: 'top' });
+
+  const list = (window.__visibleProps || []).filter((p) => typeof p.lat === 'number' && typeof p.lng === 'number');
+  // 先に表示範囲を決める（範囲が決まる前にマーカーを足すと描画されないため）
+  const pts = [[T.lat, T.lng]].concat(list.map((p) => [p.lat, p.lng]));
+  propMap.__allBounds = L.latLngBounds(pts);
+  propMap.__sel = (typeof sel.lat === 'number') ? [sel.lat, sel.lng] : null;
+  propMap.fitBounds(propMap.__allBounds.pad(0.15));
+
+  list.forEach((p) => {
+    const j = J[p.id];
+    const isSel = p.id === sel.id;
+    const color = j.out ? '#94a3b8' : j.status === 'PASS' ? '#059669' : '#d97706';
+    const m = L.circleMarker([p.lat, p.lng], {
+      radius: isSel ? 11 : 7,
+      color: isSel ? '#1d4ed8' : '#ffffff',
+      weight: isSel ? 3 : 1.5,
+      fillColor: color,
+      fillOpacity: 0.95,
+    }).addTo(propMap);
+    m.bindTooltip(`${p.building_name}<br>${man(p.total_monthly_yen)} / AI ${j.score}点`, { direction: 'top', permanent: isSel });
+    m.on('click', () => selectProperty(p.id, true));
+    if (isSel) m.bringToFront();
+  });
+  setTimeout(() => propMap && propMap.invalidateSize(), 50);
+}
+
+function fitPropMap(mode) {
+  if (!propMap) return;
+  if (mode === 'sel' && propMap.__sel) propMap.setView(propMap.__sel, 14);
+  else propMap.fitBounds(propMap.__allBounds.pad(0.15));
 }
 
 async function updatePropertyField(id, field, value) {
